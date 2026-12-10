@@ -1,0 +1,2 @@
+# FurrRec
+optimized screen recorder.
