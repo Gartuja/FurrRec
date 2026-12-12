@@ -1,6 +1,6 @@
 [package]
 name = "furrrec"
-version = "1.0.0"
+version = "1.1.0"
 description = "FurrRec — Overlay moderno e otimizado para gravação MP4, webcam flutuante, filtros e desempenho"
 authors = ["FurrRec"]
 edition = "2021"

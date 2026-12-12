@@ -393,7 +393,11 @@ impl RecorderManager {
         let timestamp = Local::now().format("%Y-%m-%d_%H-%M-%S");
         let output_path = out_dir.join(format!("Gravacao_{timestamp}.mp4"));
 
-        let fps = cfg.fps.clamp(24, 120);
+        let effective_fps = if cfg.fps == 0 {
+            cfg.monitor.refresh_hz.clamp(30, 360)
+        } else {
+            cfg.fps.clamp(24, 240)
+        };
         let bitrate = cfg.bitrate_mbps.unwrap_or_else(|| match cfg.quality.as_str() {
             "fast" => 15,
             "ultra" => 50,
@@ -437,7 +441,7 @@ impl RecorderManager {
         let mut child = self.spawn_ffmpeg(
             &cfg,
             &output_path,
-            fps,
+            effective_fps,
             bitrate,
             audio_session.as_ref().map(|a| a.pipe_name.as_str()),
             use_ddagrab,
@@ -459,7 +463,7 @@ impl RecorderManager {
                 child = self.spawn_ffmpeg(
                     &cfg,
                     &output_path,
-                    fps,
+                    effective_fps,
                     bitrate,
                     audio_session.as_ref().map(|a| a.pipe_name.as_str()),
                     false,
@@ -513,14 +517,18 @@ impl RecorderManager {
             "-y".into(),
         ];
 
+        let is_unlimited = cfg.fps == 0;
+
         if use_ddagrab {
+            // In unlimited/native mode (fps == 0), disable dup_frames so only real presented frames are encoded
+            let dup_flag = if is_unlimited { 0 } else { 1 };
             args.extend([
                 "-f".into(),
                 "lavfi".into(),
                 "-i".into(),
                 format!(
-                    "ddagrab=output_idx={}:framerate={}:draw_mouse=1",
-                    cfg.monitor.output_idx, fps
+                    "ddagrab=output_idx={}:framerate={}:dup_frames={}:draw_mouse=1",
+                    cfg.monitor.output_idx, fps, dup_flag
                 ),
             ]);
         } else {
@@ -557,13 +565,15 @@ impl RecorderManager {
             ]);
         }
 
-        // Video filter chain: convert ddagrab BGRA to universal nv12/yuv420p for MP4 playback
+        // Video filter chain:
+        // For NVIDIA NVENC without CPU visual filters, keep 100% zero-copy D3D11 frames on GPU!
         let chosen_codec = cfg
             .codec
             .as_deref()
             .filter(|id| self.codecs.iter().any(|c| c.id == *id))
             .unwrap_or(&self.encoder.id);
         let is_software_cpu = chosen_codec == "libx264" || chosen_codec == "libx265";
+        let is_nvenc = chosen_codec.ends_with("_nvenc");
 
         let active_filter = if cfg.apply_filter_to_recording {
             ffmpeg_filter_expr(&cfg.filter_id)
@@ -572,17 +582,16 @@ impl RecorderManager {
         };
 
         if use_ddagrab {
-            let target_fmt = if is_software_cpu {
-                "yuv420p"
-            } else {
-                "nv12"
-            };
             if let Some(vf_expr) = active_filter {
+                let target_fmt = if is_software_cpu { "yuv420p" } else { "nv12" };
                 args.extend([
                     "-vf".into(),
                     format!("hwdownload,format=bgra,{vf_expr},format={target_fmt}"),
                 ]);
+            } else if is_nvenc {
+                // Zero-copy GPU path: ddagrab D3D11 -> NVENC directly (no hwdownload, ~0% CPU)
             } else {
+                let target_fmt = if is_software_cpu { "yuv420p" } else { "nv12" };
                 args.extend([
                     "-vf".into(),
                     format!("hwdownload,format=bgra,format={target_fmt}"),
@@ -600,13 +609,16 @@ impl RecorderManager {
         // Encoder settings tuned for minimal game performance impact + crisp MP4 output
         let maxrate = (bitrate * 3) / 2;
         let bufsize = bitrate * 2;
+        let high_fps = fps >= 100 || is_unlimited;
+        let nvenc_preset = match (cfg.quality.as_str(), high_fps) {
+            ("fast", _) => "p1",
+            ("ultra", true) => "p4",
+            ("ultra", false) => "p5",
+            (_, true) => "p2",
+            (_, false) => "p4",
+        };
         match chosen_codec {
             "h264_nvenc" => {
-                let preset = match cfg.quality.as_str() {
-                    "fast" => "p2",
-                    "ultra" => "p5",
-                    _ => "p4",
-                };
                 let cq = match cfg.quality.as_str() {
                     "fast" => "24",
                     "ultra" => "17",
@@ -616,7 +628,7 @@ impl RecorderManager {
                     "-c:v".into(),
                     "h264_nvenc".into(),
                     "-preset".into(),
-                    preset.into(),
+                    nvenc_preset.into(),
                     "-tune".into(),
                     "hq".into(),
                     "-rc".into(),
@@ -634,11 +646,6 @@ impl RecorderManager {
                 ]);
             }
             "hevc_nvenc" => {
-                let preset = match cfg.quality.as_str() {
-                    "fast" => "p2",
-                    "ultra" => "p5",
-                    _ => "p4",
-                };
                 let cq = match cfg.quality.as_str() {
                     "fast" => "25",
                     "ultra" => "18",
@@ -648,7 +655,7 @@ impl RecorderManager {
                     "-c:v".into(),
                     "hevc_nvenc".into(),
                     "-preset".into(),
-                    preset.into(),
+                    nvenc_preset.into(),
                     "-tune".into(),
                     "hq".into(),
                     "-rc".into(),
@@ -666,11 +673,6 @@ impl RecorderManager {
                 ]);
             }
             "av1_nvenc" => {
-                let preset = match cfg.quality.as_str() {
-                    "fast" => "p2",
-                    "ultra" => "p5",
-                    _ => "p4",
-                };
                 let cq = match cfg.quality.as_str() {
                     "fast" => "27",
                     "ultra" => "18",
@@ -680,7 +682,7 @@ impl RecorderManager {
                     "-c:v".into(),
                     "av1_nvenc".into(),
                     "-preset".into(),
-                    preset.into(),
+                    nvenc_preset.into(),
                     "-tune".into(),
                     "hq".into(),
                     "-rc".into(),
@@ -782,11 +784,13 @@ impl RecorderManager {
             args.extend(["-c:a".into(), "aac".into(), "-b:a".into(), "192k".into()]);
         }
 
+        if is_unlimited {
+            args.extend(["-fps_mode".into(), "vfr".into()]);
+        }
+
         args.extend([
             "-g".into(),
             (fps * 2).to_string(),
-            "-movflags".into(),
-            "+faststart".into(),
             output_path.to_string_lossy().to_string(),
         ]);
 
@@ -821,7 +825,7 @@ impl RecorderManager {
         loop {
             match child.try_wait() {
                 Ok(Some(_)) => break,
-                Ok(None) if wait_start.elapsed() < Duration::from_secs(6) => {
+                Ok(None) if wait_start.elapsed() < Duration::from_secs(12) => {
                     std::thread::sleep(Duration::from_millis(80));
                 }
                 _ => {

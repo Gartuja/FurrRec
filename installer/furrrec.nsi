@@ -1,7 +1,7 @@
 !include "MUI2.nsh"
 
-Name "FurrRec 1.0.0"
-OutFile "..\releases\FurrRec-v1.0.0-Setup.exe"
+Name "FurrRec 1.1.0"
+OutFile "..\releases\FurrRec-v1.1.0-Setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\FurrRec"
 InstallDirRegKey HKCU "Software\FurrRec" "Install_Dir"
 RequestExecutionLevel user
@@ -32,7 +32,7 @@ Section "FurrRec" SecMain
 
   WriteRegStr HKCU "Software\FurrRec" "Install_Dir" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\FurrRec" "DisplayName" "FurrRec"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\FurrRec" "DisplayVersion" "1.0.0"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\FurrRec" "DisplayVersion" "1.1.0"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\FurrRec" "Publisher" "Gartuja"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\FurrRec" "DisplayIcon" "$INSTDIR\furrrec.exe,0"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\FurrRec" "UninstallString" '"$INSTDIR\uninstall.exe"'

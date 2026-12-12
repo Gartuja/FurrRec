@@ -59,9 +59,34 @@ const TARGET_RATE: u32 = 48000;
 const CHANNELS: usize = 2;
 const MAX_BUFFER_SAMPLES: usize = (TARGET_RATE as usize) * CHANNELS; // 1 second cap
 
-fn push_resampled_stereo(
+trait AudioSample: Copy {
+    fn to_f32(self) -> f32;
+}
+
+impl AudioSample for f32 {
+    #[inline]
+    fn to_f32(self) -> f32 {
+        self
+    }
+}
+
+impl AudioSample for i16 {
+    #[inline]
+    fn to_f32(self) -> f32 {
+        self as f32 / 32768.0
+    }
+}
+
+impl AudioSample for u16 {
+    #[inline]
+    fn to_f32(self) -> f32 {
+        (self as f32 - 32768.0) / 32768.0
+    }
+}
+
+fn push_resampled_stereo<T: AudioSample>(
     buf: &Arc<Mutex<VecDeque<f32>>>,
-    input: &[f32],
+    input: &[T],
     in_channels: usize,
     in_rate: u32,
 ) {
@@ -110,13 +135,13 @@ fn push_resampled_stereo(
 }
 
 #[inline]
-fn extract_stereo(data: &[f32], frame: usize, channels: usize) -> (f32, f32) {
+fn extract_stereo<T: AudioSample>(data: &[T], frame: usize, channels: usize) -> (f32, f32) {
     let base = frame * channels;
     if channels == 1 {
-        let m = data[base];
+        let m = data[base].to_f32();
         (m, m)
     } else {
-        (data[base], data[base + 1])
+        (data[base].to_f32(), data[base + 1].to_f32())
     }
 }
 
@@ -155,8 +180,7 @@ fn spawn_capture_stream(
         SampleFormat::I16 => device.build_input_stream(
             &config,
             move |data: &[i16], _| {
-                let f: Vec<f32> = data.iter().map(|&s| s as f32 / 32768.0).collect();
-                push_resampled_stereo(&buf, &f, in_channels, in_rate);
+                push_resampled_stereo(&buf, data, in_channels, in_rate);
             },
             err_fn,
             None,
@@ -164,11 +188,7 @@ fn spawn_capture_stream(
         SampleFormat::U16 => device.build_input_stream(
             &config,
             move |data: &[u16], _| {
-                let f: Vec<f32> = data
-                    .iter()
-                    .map(|&s| (s as f32 - 32768.0) / 32768.0)
-                    .collect();
-                push_resampled_stereo(&buf, &f, in_channels, in_rate);
+                push_resampled_stereo(&buf, data, in_channels, in_rate);
             },
             err_fn,
             None,
@@ -275,13 +295,13 @@ impl AudioCaptureSession {
                 return;
             }
 
-            // 10ms chunk @ 48kHz stereo = 480 frames = 960 samples = 1920 bytes
-            const CHUNK_SAMPLES: usize = 480 * CHANNELS;
+            // 20ms chunk @ 48kHz stereo = 960 frames = 1920 samples = 3840 bytes (50% fewer wakeups)
+            const CHUNK_SAMPLES: usize = 960 * CHANNELS;
             let mut out_bytes = vec![0u8; CHUNK_SAMPLES * 2];
             let mut next_tick = Instant::now();
 
             while running_clone.load(Ordering::Relaxed) {
-                next_tick += Duration::from_millis(10);
+                next_tick += Duration::from_millis(20);
                 let now = Instant::now();
                 if next_tick > now {
                     thread::sleep(next_tick - now);

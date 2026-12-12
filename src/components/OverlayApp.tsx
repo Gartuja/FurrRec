@@ -139,7 +139,7 @@ export function OverlayApp() {
   const [micVolume, setMicVolume] = useState<number>(1.0);
   const [systemVolume, setSystemVolume] = useState<number>(0.85);
 
-  const [fps, setFps] = useState<number>(60);
+  const [fps, setFps] = useState<number>(0); // 0 = Sem limite (taxa real da tela)
   const [quality, setQuality] = useState<"fast" | "high" | "ultra">("high");
   const [applyFilterToCapture, setApplyFilterToCapture] = useState<boolean>(false);
   const [excludePanelFromCapture, setExcludePanelFromCapture] = useState<boolean>(false);
@@ -157,7 +157,7 @@ export function OverlayApp() {
   const [busyRecord, setBusyRecord] = useState<boolean>(false);
   const [busyPrint, setBusyPrint] = useState<boolean>(false);
   const [checkingUpdate, setCheckingUpdate] = useState<boolean>(false);
-  const [appVersion, setAppVersion] = useState<string>("1.0.0");
+  const [appVersion, setAppVersion] = useState<string>("1.1.0");
   const [confirmClose, setConfirmClose] = useState<boolean>(false);
   const [toast, setToast] = useState<ToastMsg | null>(null);
 
@@ -248,10 +248,11 @@ export function OverlayApp() {
     refreshWebcams(false);
   }, [refreshHardware, refreshWebcams]);
 
-  // Poll recording timer when recording
+  // Poll recording timer ONLY when recording AND main window is visible
   useEffect(() => {
     if (!recStatus.is_recording) return;
-    const id = setInterval(() => {
+    const poll = () => {
+      if (document.visibilityState !== "visible") return;
       invoke<RecordingStatus>("get_recording_status")
         .then((st) => {
           setRecStatus(st);
@@ -260,8 +261,13 @@ export function OverlayApp() {
           }
         })
         .catch(console.error);
-    }, 500);
-    return () => clearInterval(id);
+    };
+    const id = setInterval(poll, 1000);
+    document.addEventListener("visibilitychange", poll);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener("visibilitychange", poll);
+    };
   }, [recStatus.is_recording]);
 
   // Live audio volume adjustment while recording
@@ -850,16 +856,28 @@ export function OverlayApp() {
                 <div className="card">
                   <div className="card-title">Qualidade MP4 & FPS</div>
                   <div className="control-row">
-                    <span style={{ fontSize: 13 }}>Taxa de quadros</span>
+                    <div>
+                      <div style={{ fontSize: 13 }}>Taxa de quadros</div>
+                      <div style={{ fontSize: 11, color: "#94a3b8" }}>
+                        {fps === 0
+                          ? `Sem limite: grava no FPS real da tela (até ${currentMonitor?.refresh_hz ?? 165} Hz, VFR)`
+                          : `Fixo em ${fps} FPS`}
+                      </div>
+                    </div>
                     <div className="pill-group">
-                      {[30, 60, 120].map((val) => (
+                      {[
+                        { val: 30, label: "30" },
+                        { val: 60, label: "60" },
+                        { val: 120, label: "120" },
+                        { val: 0, label: "Sem limite" },
+                      ].map((opt) => (
                         <button
-                          key={val}
+                          key={opt.val}
                           type="button"
-                          className={`pill-btn ${fps === val ? "active" : ""}`}
-                          onClick={() => setFps(val)}
+                          className={`pill-btn ${fps === opt.val ? "active" : ""}`}
+                          onClick={() => setFps(opt.val)}
                         >
-                          {val} FPS
+                          {opt.label}
                         </button>
                       ))}
                     </div>
